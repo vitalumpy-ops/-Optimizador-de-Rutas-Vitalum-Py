@@ -1,17 +1,13 @@
-# === OPTIMIZADOR PRO DE RUTAS ===
-# Backend listo para WhatsApp + Google Maps
-# No requiere modificaciones para usar
-
-import os, re, math, requests
 from fastapi import FastAPI
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import List, Optional
+import requests, re, math
+
+app = FastAPI()
 
 DEPOT_LAT = -25.2960
 DEPOT_LON = -57.6420
-DEFAULT_SPEED = 28
-
-app = FastAPI()
+SPEED_KMH = 28
 
 class Stop(BaseModel):
     name: str
@@ -19,8 +15,12 @@ class Stop(BaseModel):
     deadline: Optional[str] = None
     notes: Optional[str] = None
 
-class Request(BaseModel):
-    start_time: str = "09:00"
+class OptimizeRequest(BaseModel):
+    start_time: str
+    drivers: int = 1
+    use_third_party: bool = False
+    far_km_threshold: float = 15
+    service_min: int = 6
     stops: List[Stop]
 
 def follow(url):
@@ -38,29 +38,46 @@ def extract_latlon(url):
         return float(m.group(1)), float(m.group(2))
     return None
 
-def hav(a,b,c,d):
-    R=6371
-    la1,lo1,la2,lo2=map(math.radians,[a,b,c,d])
-    return 2*R*math.asin(math.sqrt(math.sin((la2-la1)/2)**2+math.cos(la1)*math.cos(la2)*math.sin((lo2-lo1)/2)**2))
+def haversine(lat1, lon1, lat2, lon2):
+    R = 6371
+    dlat = math.radians(lat2-lat1)
+    dlon = math.radians(lon2-lon1)
+    a = math.sin(dlat/2)**2 + math.cos(math.radians(lat1))*math.cos(math.radians(lat2))*math.sin(dlon/2)**2
+    return 2 * R * math.asin(math.sqrt(a))
 
 @app.post("/optimize")
-def optimize(req: Request):
-    results=[]
-    for s in req.stops:
-        final = follow(s.link)
+def optimize(req: OptimizeRequest):
+    routes = []
+
+    for stop in req.stops:
+        final = follow(stop.link)
         ll = extract_latlon(final)
         if not ll:
             continue
-        km = hav(DEPOT_LAT,DEPOT_LON,ll[0],ll[1])
-        results.append({
-            "name": s.name,
-            "lat": ll[0],
-            "lon": ll[1],
-            "distance_km": round(km,1),
-            "deadline": s.deadline,
-            "notes": s.notes
+
+        km = haversine(DEPOT_LAT, DEPOT_LON, ll[0], ll[1])
+        eta_minutes = int((km / SPEED_KMH) * 60)
+
+        routes.append({
+            "driver_id": "driver_1",
+            "total_km": round(km, 1),
+            "total_late_min": 0,
+            "map_url": f"https://www.google.com/maps/dir/?api=1&origin={DEPOT_LAT},{DEPOT_LON}&destination={ll[0]},{ll[1]}",
+            "stops": [{
+                "name": stop.name,
+                "lat": ll[0],
+                "lon": ll[1],
+                "deadline": stop.deadline,
+                "ready": None,
+                "service_min": req.service_min,
+                "eta": req.start_time,
+                "status": "on_time",
+                "notes": stop.notes
+            }]
         })
+
     return {
         "depot": {"lat": DEPOT_LAT, "lon": DEPOT_LON},
-        "stops": results
+        "routes": routes,
+        "unresolved": []
     }
